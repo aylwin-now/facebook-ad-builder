@@ -1,13 +1,20 @@
 
 import React, { useState, useRef } from 'react';
 import { toPng } from 'html-to-image';
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
+
+const mediaTypeFromName = (name) => {
+  const extension = name.split('.').pop()?.toLowerCase();
+  if (extension === 'jpg' || extension === 'jpeg' || extension === 'png') return 'image';
+  if (extension === 'mp4' || extension === 'mov') return 'video';
+  return null;
+};
 
 export default function FacebookAdPreviewBuilder() {
   const previewRef = useRef(null);
-  const overlayRef = useRef(null);
   const fileInputRef = useRef(null);
+  const creativeInputRef = useRef(null);
   const nativeApp = isTauri();
   const [pageName, setPageName] = useState('Elementary Educators');
   const [primaryText, setPrimaryText] = useState('Help students thrive with evidence-based classroom resources and professional learning opportunities.');
@@ -16,6 +23,7 @@ export default function FacebookAdPreviewBuilder() {
   const [cta] = useState('Learn More');
   const [mediaUrl, setMediaUrl] = useState(null);
   const [mediaType, setMediaType] = useState(null);
+  const [mediaName, setMediaName] = useState('');
   const [logoUrl, setLogoUrl] = useState(null);  
   const [websiteUrl, setWebsiteUrl] = useState('yourwebsite.com');
   const [nativeVideoPath, setNativeVideoPath] = useState(null);
@@ -60,45 +68,82 @@ export default function FacebookAdPreviewBuilder() {
   };
 
 
-  const uploadMedia = (e, setFn, typeSetter) => {
+  const uploadMedia = (e, setFn) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const url = URL.createObjectURL(file);
     setFn(url);
-    if (typeSetter) setMediaType(file.type.startsWith('video/') ? 'video' : 'image');
   };
 
   const countStyle = (count, rec, max) =>
     count > max ? 'text-red-600' : count > rec ? 'text-amber-600' : 'text-green-600';
 
-  const chooseExportVideo = async () => {
+  const chooseNativeCreative = async () => {
     setExportError('');
     setExportStatus('');
 
     try {
       const selectedPath = await open({
         multiple: false,
-        filters: [{
-          name: 'Video',
-          extensions: ['mp4', 'mov', 'm4v', 'mkv', 'webm'],
-        }],
+        filters: [{ name: 'Ad creative', extensions: ['jpg', 'jpeg', 'png', 'mp4', 'mov'] }],
       });
 
       if (typeof selectedPath !== 'string') return;
 
-      setNativeVideoPath(selectedPath);
+      const fileName = selectedPath.split(/[\\/]/).pop() || selectedPath;
+      const selectedType = mediaTypeFromName(fileName);
+      if (!selectedType) {
+        throw new Error('Choose a JPG, PNG, MP4, or MOV file.');
+      }
+
+      setMediaUrl(convertFileSrc(selectedPath));
+      setMediaType(selectedType);
+      setMediaName(fileName);
+      setNativeVideoPath(selectedType === 'video' ? selectedPath : null);
       setVideoInfo(null);
-      const metadata = await invoke('probe_video', { inputPath: selectedPath });
-      setVideoInfo(metadata);
-      setExportStatus(`Video ready · ${metadata.width} × ${metadata.height} · ${metadata.duration.toFixed(1)} seconds`);
+      if (selectedType === 'video') {
+        const metadata = await invoke('probe_video', { inputPath: selectedPath });
+        setVideoInfo(metadata);
+        setExportStatus(`Ready · ${metadata.width} × ${metadata.height} · ${metadata.duration.toFixed(1)} seconds`);
+      } else {
+        setExportStatus('Image ready to export as PNG.');
+      }
     } catch (error) {
       setExportError(error instanceof Error ? error.message : String(error));
     }
   };
 
+  const chooseCreative = () => {
+    if (nativeApp) {
+      chooseNativeCreative();
+    } else {
+      creativeInputRef.current?.click();
+    }
+  };
+
+  const uploadCreative = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const selectedType = mediaTypeFromName(file.name);
+    if (!selectedType) {
+      setExportError('Choose a JPG, PNG, MP4, or MOV file.');
+      return;
+    }
+
+    setMediaUrl(URL.createObjectURL(file));
+    setMediaType(selectedType);
+    setMediaName(file.name);
+    setNativeVideoPath(null);
+    setVideoInfo(null);
+    setExportError('');
+    setExportStatus(selectedType === 'image' ? 'Image ready to export as PNG.' : '');
+  };
+
   const exportVideo = async () => {
-    if (!nativeVideoPath || !videoInfo || !overlayRef.current) {
-      setExportError('Choose a video before exporting.');
+    if (!nativeVideoPath || !videoInfo || !previewRef.current) {
+      setExportError('Choose a valid MP4 or MOV file before exporting.');
       return;
     }
 
@@ -119,16 +164,48 @@ export default function FacebookAdPreviewBuilder() {
         throw new Error('Choose an output filename ending in .mp4.');
       }
 
-      const overlayDataUrl = await toPng(overlayRef.current, {
-        width: videoInfo.width,
-        height: videoInfo.height,
-        pixelRatio: 1,
-        cacheBust: true,
+      const preview = previewRef.current;
+      const videoElement = preview.querySelector('video');
+      if (!videoElement) {
+        throw new Error('Could not find the video in the ad preview.');
+      }
+
+      await waitForPreviewVideo(preview);
+      const previewBounds = preview.getBoundingClientRect();
+      const creativeBounds = videoElement.getBoundingClientRect();
+      const capturedLayout = await toPng(preview, {
+        pixelRatio: 2,
+        backgroundColor: '#ffffff',
       });
+      const overlayImage = new Image();
+      overlayImage.src = capturedLayout;
+      await overlayImage.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = overlayImage.naturalWidth;
+      canvas.height = overlayImage.naturalHeight;
+      const context = canvas.getContext('2d');
+      if (!context) {
+        throw new Error('Could not prepare the video ad layout for export.');
+      }
+      context.drawImage(overlayImage, 0, 0);
+
+      const creativeRect = {
+        x: Math.round((creativeBounds.left - previewBounds.left) * canvas.width / previewBounds.width),
+        y: Math.round((creativeBounds.top - previewBounds.top) * canvas.height / previewBounds.height),
+        width: Math.round(creativeBounds.width * canvas.width / previewBounds.width),
+        height: Math.round(creativeBounds.height * canvas.height / previewBounds.height),
+      };
+      if (creativeRect.width < 1 || creativeRect.height < 1) {
+        throw new Error('Could not determine the video area in the ad preview.');
+      }
+      context.clearRect(creativeRect.x, creativeRect.y, creativeRect.width, creativeRect.height);
+      const overlayDataUrl = canvas.toDataURL('image/png');
+
       await invoke('export_video', {
         inputPath: nativeVideoPath,
         outputPath,
         overlayDataUrl,
+        creativeRect,
       });
       setExportStatus('MP4 exported successfully.');
     } catch (error) {
@@ -137,6 +214,99 @@ export default function FacebookAdPreviewBuilder() {
     } finally {
       setIsExporting(false);
     }
+  };
+
+  const exportPreviewPng = async () => {
+    if (!previewRef.current) return;
+
+    setIsExporting(true);
+    setExportStatus('');
+    setExportError('');
+
+    try {
+      let outputPath;
+      if (nativeApp) {
+        outputPath = await save({
+          defaultPath: 'meta-ad-preview.png',
+          filters: [{ name: 'PNG Image', extensions: ['png'] }],
+        });
+        if (!outputPath) return;
+        if (!outputPath.toLowerCase().endsWith('.png')) {
+          throw new Error('Choose an output filename ending in .png.');
+        }
+      }
+
+      await waitForPreviewVideo(previewRef.current);
+      const pngDataUrl = await toPng(previewRef.current, {
+        pixelRatio: 2,
+        backgroundColor: '#ffffff',
+      });
+
+      if (nativeApp) {
+        await invoke('save_png', { outputPath, pngDataUrl });
+      } else {
+        const pngBlob = await (await fetch(pngDataUrl)).blob();
+        const downloadUrl = URL.createObjectURL(pngBlob);
+        const link = document.createElement('a');
+        link.href = downloadUrl;
+        link.download = 'meta-ad-preview.png';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+      }
+
+      setExportStatus('PNG exported successfully.');
+    } catch (error) {
+      setExportError(
+        error instanceof Error
+          ? error.message
+          : error instanceof Event
+            ? 'Could not render the PNG preview. Check the selected creative and try again.'
+            : String(error),
+      );
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const exportCreative = () => {
+    if (mediaType === 'video') {
+      if (!nativeApp) {
+        setExportError('MP4 export is available in the Mac app.');
+        return;
+      }
+      return exportVideo();
+    }
+    if (mediaType === 'image') return exportPreviewPng();
+  };
+
+  const waitForPreviewVideo = async (preview) => {
+    const video = preview.querySelector('video');
+    if (!video || video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) return;
+
+    await new Promise((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        cleanup();
+        reject(new Error('The video is still loading. Try exporting again when its preview is visible.'));
+      }, 15000);
+      const cleanup = () => {
+        window.clearTimeout(timeout);
+        video.removeEventListener('loadeddata', onLoaded);
+        video.removeEventListener('error', onError);
+      };
+      const onLoaded = () => {
+        cleanup();
+        resolve();
+      };
+      const onError = () => {
+        cleanup();
+        reject(new Error('Could not load a video frame for the PNG preview.'));
+      };
+
+      video.addEventListener('loadeddata', onLoaded, { once: true });
+      video.addEventListener('error', onError, { once: true });
+    });
   };
 
 
@@ -176,7 +346,7 @@ export default function FacebookAdPreviewBuilder() {
  
   <input
     type="file"
-    accept="image/*"
+    accept=".jpg,.png"
     onChange={(e) => uploadMedia(e, setLogoUrl)}
     className="hidden"
   />
@@ -223,64 +393,69 @@ export default function FacebookAdPreviewBuilder() {
 />
 
           
-<label className="block">
+<div className="block">
   <span className="text-sm font-medium block mb-2">
-    Creative (Image or Video)
+    Creative (JPG, PNG, MP4, or MOV)
   </span>
- 
-  <div className="border-2 border-dashed border-slate-300 rounded-xl p-6 text-center hover:border-blue-500 hover:bg-blue-50 cursor-pointer transition-all">
+
+  <button
+    type="button"
+    onClick={chooseCreative}
+    className="w-full border-2 border-dashed border-slate-300 rounded-xl p-6 text-center hover:border-blue-500 hover:bg-blue-50 cursor-pointer transition-all"
+  >
     <div className="text-3xl mb-2">📷</div>
  
     <div className="font-medium text-slate-700">
-      Upload Creative
+      {mediaName || 'Upload Creative'}
     </div>
  
     <div className="text-sm text-slate-500 mt-1">
-      JPG, PNG, GIF or MP4
+      JPG, PNG, MP4, or MOV
     </div>
  
     <div className="text-xs text-slate-400 mt-2">
       Click to browse
     </div>
-  </div>
+  </button>
  
   <input
     type="file"
-    accept="image/*,video/*"
-    onChange={(e) => uploadMedia(e, setMediaUrl, true)}
+    ref={creativeInputRef}
+    accept=".jpg,.jpeg,.png,.mp4,.mov"
+    onChange={uploadCreative}
     className="hidden"
   />
-</label>
+</div>
 
-  {nativeApp && (
-    <div className="border rounded-xl p-3 space-y-3">
-      <div>
-        <div className="font-medium">MP4 video export</div>
-        <div className="text-xs text-slate-500">
-          Add the ad details as an overlay for the full video.
-        </div>
-      </div>
-      <button
-        type="button"
-        onClick={chooseExportVideo}
-        className="w-full bg-slate-100 p-2 rounded text-sm"
-      >
-        Choose video for export
-      </button>
-      {videoInfo && (
-        <button
-          type="button"
-          onClick={exportVideo}
-          disabled={isExporting}
-          className="w-full bg-blue-600 text-white p-2 rounded disabled:opacity-60"
-        >
-          {isExporting ? 'Rendering…' : 'Export MP4'}
-        </button>
-      )}
-      {exportStatus && <p role="status" className="text-xs text-slate-600">{exportStatus}</p>}
-      {exportError && <p role="alert" className="text-xs text-red-600">{exportError}</p>}
-    </div>
-  )}
+          <div className="border rounded-xl p-3 space-y-3">
+            <div>
+              <div className="font-medium">Export ad</div>
+              <div className="text-xs text-slate-500">
+                {mediaType === 'video'
+                  ? 'Render the video inside the full ad placement with copy, branding, and controls.'
+                  : 'Export the full Meta ad placement, including copy, logo, and UI.'}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={exportCreative}
+              disabled={!mediaType || isExporting || (mediaType === 'video' && (!nativeApp || !videoInfo))}
+              className="w-full bg-blue-600 text-white p-2 rounded disabled:opacity-60"
+            >
+              {isExporting
+                ? 'Exporting…'
+                : mediaType === 'video'
+                  ? 'Export MP4'
+                  : mediaType === 'image'
+                    ? 'Export PNG'
+                    : 'Choose a creative'}
+            </button>
+            {mediaType === 'video' && !nativeApp && (
+              <p className="text-xs text-amber-700">MP4 export is available in the Mac app.</p>
+            )}
+            {exportStatus && <p role="status" className="text-xs text-slate-600">{exportStatus}</p>}
+            {exportError && <p role="alert" className="text-xs text-red-600">{exportError}</p>}
+          </div>
 
           <button onClick={saveProject} className='w-full bg-slate-700 text-white p-2 rounded'>Save Project</button>
 
@@ -378,112 +553,6 @@ export default function FacebookAdPreviewBuilder() {
           </div>
         </div>
       </div>
-      {videoInfo && (
-        <div
-          ref={overlayRef}
-          aria-hidden="true"
-          style={{
-            position: 'fixed',
-            left: '-100000px',
-            top: 0,
-            width: videoInfo.width,
-            height: videoInfo.height,
-            overflow: 'hidden',
-            background: 'transparent',
-            pointerEvents: 'none',
-          }}
-        >
-          <div
-            style={{
-              position: 'absolute',
-              left: '6%',
-              bottom: '6%',
-              width: '88%',
-              boxSizing: 'border-box',
-              display: 'flex',
-              alignItems: 'center',
-              gap: videoInfo.width * 0.022,
-              padding: videoInfo.width * 0.03,
-              borderRadius: videoInfo.width * 0.025,
-              background: 'rgba(255,255,255,0.95)',
-              color: '#172033',
-              fontFamily: 'Arial, sans-serif',
-              boxShadow: '0 8px 32px rgba(0,0,0,0.22)',
-            }}
-          >
-            {logoUrl ? (
-              <img
-                src={logoUrl}
-                alt=""
-                style={{
-                  width: videoInfo.width * 0.075,
-                  height: videoInfo.width * 0.075,
-                  borderRadius: '50%',
-                  objectFit: 'cover',
-                  flexShrink: 0,
-                }}
-              />
-            ) : (
-              <div
-                style={{
-                  width: videoInfo.width * 0.075,
-                  height: videoInfo.width * 0.075,
-                  borderRadius: '50%',
-                  background: '#2563eb',
-                  flexShrink: 0,
-                }}
-              />
-            )}
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{
-                fontSize: videoInfo.width * 0.019,
-                fontWeight: 700,
-                marginBottom: videoInfo.width * 0.006,
-              }}>
-                {pageName}
-              </div>
-              <div style={{
-                fontSize: videoInfo.width * 0.027,
-                lineHeight: 1.2,
-                marginBottom: videoInfo.width * 0.012,
-              }}>
-                {primaryText}
-              </div>
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: videoInfo.width * 0.02,
-              }}>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{
-                    fontSize: videoInfo.width * 0.025,
-                    fontWeight: 700,
-                  }}>
-                    {headline}
-                  </div>
-                  <div style={{
-                    fontSize: videoInfo.width * 0.017,
-                    color: '#475569',
-                  }}>
-                    {websiteUrl}
-                  </div>
-                </div>
-                <div style={{
-                  flexShrink: 0,
-                  padding: `${videoInfo.width * 0.012}px ${videoInfo.width * 0.02}px`,
-                  borderRadius: videoInfo.width * 0.012,
-                  background: '#e4e6eb',
-                  fontSize: videoInfo.width * 0.018,
-                  fontWeight: 700,
-                }}>
-                  {cta}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
