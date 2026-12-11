@@ -1,0 +1,50 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "Meta Ad Preview Builder",
+  "version": "0.1.0",
+  "identifier": "com.aylwin.facebook-ad-builder",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": "npm run tauri:prepare && npm run dev",
+    "beforeBuildCommand": "npm run tauri:prepare && npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Meta Ad Preview Builder",
+        "width": 1280,
+        "height": 900,
+        "minWidth": 900,
+        "minHeight": 700,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "resources": {
+      "resources/ffmpeg/ffmpeg": "binaries/ffmpeg",
+      "resources/ffmpeg/ffprobe": "binaries/ffprobe",
+      "resources/ffmpeg/ffmpeg-LICENSE": "licenses/ffmpeg/LICENSE",
+      "resources/ffmpeg/ffmpeg-BUILDINFO.json": "licenses/ffmpeg/BUILDINFO.json",
+      "resources/ffmpeg/ffprobe-LICENSE": "licenses/ffprobe/LICENSE",
+      "resources/ffmpeg/ffprobe-BUILDINFO.json": "licenses/ffprobe/BUILDINFO.json"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "android": {
+      "debugApplicationIdSuffix": ".debug"
+    }
+  }
+}

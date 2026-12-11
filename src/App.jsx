@@ -1,10 +1,14 @@
 
 import React, { useState, useRef } from 'react';
 import { toPng } from 'html-to-image';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { open, save } from '@tauri-apps/plugin-dialog';
 
 export default function FacebookAdPreviewBuilder() {
   const previewRef = useRef(null);
+  const overlayRef = useRef(null);
   const fileInputRef = useRef(null);
+  const nativeApp = isTauri();
   const [pageName, setPageName] = useState('Elementary Educators');
   const [primaryText, setPrimaryText] = useState('Help students thrive with evidence-based classroom resources and professional learning opportunities.');
   const [headline, setHeadline] = useState('Support Every Learner');
@@ -14,6 +18,11 @@ export default function FacebookAdPreviewBuilder() {
   const [mediaType, setMediaType] = useState(null);
   const [logoUrl, setLogoUrl] = useState(null);  
   const [websiteUrl, setWebsiteUrl] = useState('yourwebsite.com');
+  const [nativeVideoPath, setNativeVideoPath] = useState(null);
+  const [videoInfo, setVideoInfo] = useState(null);
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportStatus, setExportStatus] = useState('');
+  const [exportError, setExportError] = useState('');
 
   const saveProject = () => {
     const project = {
@@ -61,6 +70,74 @@ export default function FacebookAdPreviewBuilder() {
 
   const countStyle = (count, rec, max) =>
     count > max ? 'text-red-600' : count > rec ? 'text-amber-600' : 'text-green-600';
+
+  const chooseExportVideo = async () => {
+    setExportError('');
+    setExportStatus('');
+
+    try {
+      const selectedPath = await open({
+        multiple: false,
+        filters: [{
+          name: 'Video',
+          extensions: ['mp4', 'mov', 'm4v', 'mkv', 'webm'],
+        }],
+      });
+
+      if (typeof selectedPath !== 'string') return;
+
+      setNativeVideoPath(selectedPath);
+      setVideoInfo(null);
+      const metadata = await invoke('probe_video', { inputPath: selectedPath });
+      setVideoInfo(metadata);
+      setExportStatus(`Video ready · ${metadata.width} × ${metadata.height} · ${metadata.duration.toFixed(1)} seconds`);
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const exportVideo = async () => {
+    if (!nativeVideoPath || !videoInfo || !overlayRef.current) {
+      setExportError('Choose a video before exporting.');
+      return;
+    }
+
+    setIsExporting(true);
+    setExportError('');
+    setExportStatus('Rendering MP4…');
+
+    try {
+      const outputPath = await save({
+        defaultPath: 'facebook-ad.mp4',
+        filters: [{ name: 'MP4 Video', extensions: ['mp4'] }],
+      });
+      if (!outputPath) {
+        setExportStatus('');
+        return;
+      }
+      if (!outputPath.toLowerCase().endsWith('.mp4')) {
+        throw new Error('Choose an output filename ending in .mp4.');
+      }
+
+      const overlayDataUrl = await toPng(overlayRef.current, {
+        width: videoInfo.width,
+        height: videoInfo.height,
+        pixelRatio: 1,
+        cacheBust: true,
+      });
+      await invoke('export_video', {
+        inputPath: nativeVideoPath,
+        outputPath,
+        overlayDataUrl,
+      });
+      setExportStatus('MP4 exported successfully.');
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : String(error));
+      setExportStatus('');
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
 
   return (
@@ -175,6 +252,36 @@ export default function FacebookAdPreviewBuilder() {
   />
 </label>
 
+  {nativeApp && (
+    <div className="border rounded-xl p-3 space-y-3">
+      <div>
+        <div className="font-medium">MP4 video export</div>
+        <div className="text-xs text-slate-500">
+          Add the ad details as an overlay for the full video.
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={chooseExportVideo}
+        className="w-full bg-slate-100 p-2 rounded text-sm"
+      >
+        Choose video for export
+      </button>
+      {videoInfo && (
+        <button
+          type="button"
+          onClick={exportVideo}
+          disabled={isExporting}
+          className="w-full bg-blue-600 text-white p-2 rounded disabled:opacity-60"
+        >
+          {isExporting ? 'Rendering…' : 'Export MP4'}
+        </button>
+      )}
+      {exportStatus && <p role="status" className="text-xs text-slate-600">{exportStatus}</p>}
+      {exportError && <p role="alert" className="text-xs text-red-600">{exportError}</p>}
+    </div>
+  )}
+
           <button onClick={saveProject} className='w-full bg-slate-700 text-white p-2 rounded'>Save Project</button>
 
 
@@ -271,6 +378,112 @@ export default function FacebookAdPreviewBuilder() {
           </div>
         </div>
       </div>
+      {videoInfo && (
+        <div
+          ref={overlayRef}
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            left: '-100000px',
+            top: 0,
+            width: videoInfo.width,
+            height: videoInfo.height,
+            overflow: 'hidden',
+            background: 'transparent',
+            pointerEvents: 'none',
+          }}
+        >
+          <div
+            style={{
+              position: 'absolute',
+              left: '6%',
+              bottom: '6%',
+              width: '88%',
+              boxSizing: 'border-box',
+              display: 'flex',
+              alignItems: 'center',
+              gap: videoInfo.width * 0.022,
+              padding: videoInfo.width * 0.03,
+              borderRadius: videoInfo.width * 0.025,
+              background: 'rgba(255,255,255,0.95)',
+              color: '#172033',
+              fontFamily: 'Arial, sans-serif',
+              boxShadow: '0 8px 32px rgba(0,0,0,0.22)',
+            }}
+          >
+            {logoUrl ? (
+              <img
+                src={logoUrl}
+                alt=""
+                style={{
+                  width: videoInfo.width * 0.075,
+                  height: videoInfo.width * 0.075,
+                  borderRadius: '50%',
+                  objectFit: 'cover',
+                  flexShrink: 0,
+                }}
+              />
+            ) : (
+              <div
+                style={{
+                  width: videoInfo.width * 0.075,
+                  height: videoInfo.width * 0.075,
+                  borderRadius: '50%',
+                  background: '#2563eb',
+                  flexShrink: 0,
+                }}
+              />
+            )}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{
+                fontSize: videoInfo.width * 0.019,
+                fontWeight: 700,
+                marginBottom: videoInfo.width * 0.006,
+              }}>
+                {pageName}
+              </div>
+              <div style={{
+                fontSize: videoInfo.width * 0.027,
+                lineHeight: 1.2,
+                marginBottom: videoInfo.width * 0.012,
+              }}>
+                {primaryText}
+              </div>
+              <div style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: videoInfo.width * 0.02,
+              }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{
+                    fontSize: videoInfo.width * 0.025,
+                    fontWeight: 700,
+                  }}>
+                    {headline}
+                  </div>
+                  <div style={{
+                    fontSize: videoInfo.width * 0.017,
+                    color: '#475569',
+                  }}>
+                    {websiteUrl}
+                  </div>
+                </div>
+                <div style={{
+                  flexShrink: 0,
+                  padding: `${videoInfo.width * 0.012}px ${videoInfo.width * 0.02}px`,
+                  borderRadius: videoInfo.width * 0.012,
+                  background: '#e4e6eb',
+                  fontSize: videoInfo.width * 0.018,
+                  fontWeight: 700,
+                }}>
+                  {cta}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
