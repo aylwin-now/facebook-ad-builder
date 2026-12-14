@@ -12,6 +12,7 @@ const mediaTypeFromName = (name) => {
 };
 
 const ctaOptions = ['Sign up', 'Contact us', 'Get updates', 'Subscribe', 'Watch more', 'Learn more'];
+const carouselVideoFrameCount = 90;
 
 export default function FacebookAdPreviewBuilder() {
   const previewRef = useRef(null);
@@ -118,7 +119,7 @@ export default function FacebookAdPreviewBuilder() {
       setMediaName(selectedFiles.length > 1 ? `${selectedFiles.length} images selected` : selectedFile.name);
       setImageItems(
         selectedFile.type === 'image'
-          ? selectedFiles.map(({ path, name }) => ({ url: convertFileSrc(path), name }))
+          ? selectedFiles.map(({ path, name }) => ({ url: convertFileSrc(path), name, path }))
           : [],
       );
       setNativeVideoPath(selectedFile.type === 'video' ? selectedFile.path : null);
@@ -130,7 +131,7 @@ export default function FacebookAdPreviewBuilder() {
       } else {
         setExportStatus(
           selectedFiles.length > 1
-            ? `${selectedFiles.length} images ready to export as PNG.`
+            ? `${selectedFiles.length} images ready for a carousel.`
             : 'Image ready to export as PNG.',
         );
       }
@@ -179,7 +180,7 @@ export default function FacebookAdPreviewBuilder() {
     setExportStatus(
       selectedFile.type === 'image'
         ? selectedFiles.length > 1
-          ? `${selectedFiles.length} images ready to export as PNG.`
+          ? `${selectedFiles.length} images ready for a carousel.`
           : 'Image ready to export as PNG.'
         : '',
     );
@@ -260,6 +261,249 @@ export default function FacebookAdPreviewBuilder() {
     }
   };
 
+  const exportCarouselVideo = async () => {
+    if (!nativeApp || imageItems.length < 2 || !previewRef.current) {
+      setExportError('Choose at least two images in the Mac app to export a carousel video.');
+      return;
+    }
+
+    setIsExporting(true);
+    setExportError('');
+    setExportStatus('Preparing carousel video…');
+
+    try {
+      const outputPath = await save({
+        defaultPath: 'facebook-ad-carousel.mp4',
+        filters: [{ name: 'MP4 Video', extensions: ['mp4'] }],
+      });
+      if (!outputPath) {
+        setExportStatus('');
+        return;
+      }
+      if (!outputPath.toLowerCase().endsWith('.mp4')) {
+        throw new Error('Choose an output filename ending in .mp4.');
+      }
+
+      const imageDataUrls = await invoke('read_carousel_images', {
+        imagePaths: imageItems.map((item) => item.path),
+      });
+      if (imageDataUrls.length !== imageItems.length) {
+        throw new Error('Could not prepare all carousel images for video export.');
+      }
+
+      const exportContainer = document.createElement('div');
+      exportContainer.style.position = 'fixed';
+      exportContainer.style.left = '-10000px';
+      exportContainer.style.top = '0';
+      const exportPreview = previewRef.current.cloneNode(true);
+      exportContainer.appendChild(exportPreview);
+      document.body.appendChild(exportContainer);
+
+      try {
+        const viewport = exportPreview.querySelector('[data-carousel-viewport]');
+        const track = exportPreview.querySelector('[data-carousel-track]');
+        if (!viewport || !track) {
+          throw new Error('Could not find the carousel in the ad preview.');
+        }
+        viewport.scrollLeft = 0;
+
+        const carouselImages = Array.from(exportPreview.querySelectorAll('[data-carousel-track] img'));
+        if (carouselImages.length !== imageDataUrls.length) {
+          throw new Error('The carousel images do not match the selected files.');
+        }
+        carouselImages.forEach((image, index) => {
+          image.removeAttribute('srcset');
+          image.src = imageDataUrls[index];
+        });
+        const previewImages = Array.from(exportPreview.querySelectorAll('img'));
+        await Promise.all(previewImages.map((image) => image.decode()));
+        if (document.fonts) await document.fonts.ready;
+
+        const rasterizeImage = (image) => {
+          const width = image.clientWidth;
+          const height = image.clientHeight;
+          const canvas = document.createElement('canvas');
+          const context = canvas.getContext('2d');
+          if (!context || width < 1 || height < 1) {
+            throw new Error('Could not prepare a carousel image for video export.');
+          }
+
+          canvas.width = width;
+          canvas.height = height;
+          canvas.className = image.className;
+          canvas.style.width = `${width}px`;
+          canvas.style.height = `${height}px`;
+          canvas.setAttribute('role', 'img');
+          canvas.setAttribute('aria-label', image.alt);
+
+          const scale = Math.max(width / image.naturalWidth, height / image.naturalHeight);
+          const sourceWidth = width / scale;
+          const sourceHeight = height / scale;
+          const sourceX = (image.naturalWidth - sourceWidth) / 2;
+          const sourceY = (image.naturalHeight - sourceHeight) / 2;
+          context.drawImage(
+            image,
+            sourceX,
+            sourceY,
+            sourceWidth,
+            sourceHeight,
+            0,
+            0,
+            width,
+            height,
+          );
+          return canvas;
+        };
+
+        const carouselCanvases = new Map(
+          carouselImages.map((image) => [image, rasterizeImage(image)]),
+        );
+        previewImages.forEach((image) => {
+          image.replaceWith(carouselCanvases.get(image) || rasterizeImage(image));
+        });
+
+        const previewBounds = exportPreview.getBoundingClientRect();
+        const viewportBounds = viewport.getBoundingClientRect();
+        const trackBounds = track.getBoundingClientRect();
+        const viewportWidth = viewport.clientWidth;
+        const viewportHeight = viewport.clientHeight;
+        const trackWidth = Math.round(trackBounds.width);
+        const trackHeight = Math.round(trackBounds.height);
+        const cards = Array.from(track.children).map((card) => {
+          const cardBounds = card.getBoundingClientRect();
+          const imageCanvas = card.querySelector('canvas');
+          if (!imageCanvas) {
+            throw new Error('Could not prepare a carousel card for video export.');
+          }
+          const imageBounds = imageCanvas.getBoundingClientRect();
+          return {
+            x: cardBounds.left - trackBounds.left,
+            y: cardBounds.top - trackBounds.top,
+            imageX: imageBounds.left - cardBounds.left,
+            imageY: imageBounds.top - cardBounds.top,
+            imageWidth: imageBounds.width,
+            imageHeight: imageBounds.height,
+            imageCanvas,
+          };
+        });
+
+        const maxOffset = trackWidth - viewportWidth;
+        if (maxOffset <= 0) {
+          throw new Error('The carousel does not extend beyond the preview width.');
+        }
+
+        const stripPlaceholder = document.createElement('div');
+        stripPlaceholder.style.width = `${trackWidth}px`;
+        stripPlaceholder.style.height = `${trackHeight}px`;
+        stripPlaceholder.style.backgroundColor = '#ffffff';
+        cards.forEach((card) => {
+          const placeholder = document.createElement('div');
+          placeholder.className = card.imageCanvas.className;
+          placeholder.style.width = `${card.imageWidth}px`;
+          placeholder.style.height = `${card.imageHeight}px`;
+          placeholder.style.backgroundColor = '#ffffff';
+          card.imageCanvas.replaceWith(placeholder);
+        });
+
+        await new Promise((resolve) => window.requestAnimationFrame(
+          () => window.requestAnimationFrame(resolve),
+        ));
+        const trackDataUrl = await toPng(track, {
+          width: trackWidth,
+          height: trackHeight,
+          pixelRatio: 1,
+          backgroundColor: '#f0f2f5',
+        });
+        const trackImage = new Image();
+        trackImage.src = trackDataUrl;
+        await trackImage.decode();
+
+        track.remove();
+        viewport.style.overflow = 'hidden';
+        viewport.appendChild(stripPlaceholder);
+        const shellDataUrl = await toPng(exportPreview, {
+          pixelRatio: 1,
+          backgroundColor: '#ffffff',
+        });
+        const shellImage = new Image();
+        shellImage.src = shellDataUrl;
+        await shellImage.decode();
+
+        const frameCanvas = document.createElement('canvas');
+        frameCanvas.width = Math.round(previewBounds.width);
+        frameCanvas.height = Math.round(previewBounds.height);
+        const context = frameCanvas.getContext('2d');
+        if (!context) {
+          throw new Error('Could not prepare the carousel video frames.');
+        }
+        const viewportX = viewportBounds.left - previewBounds.left;
+        const viewportY = viewportBounds.top - previewBounds.top;
+        const trackX = trackBounds.left - viewportBounds.left;
+        const trackY = trackBounds.top - viewportBounds.top;
+
+        const frameDataUrls = [];
+        for (let frame = 0; frame < carouselVideoFrameCount; frame += 1) {
+          const progress = frame / (carouselVideoFrameCount - 1);
+          const offset = maxOffset * progress;
+          context.drawImage(shellImage, 0, 0, frameCanvas.width, frameCanvas.height);
+          context.save();
+          context.beginPath();
+          context.rect(viewportX, viewportY, viewportWidth, viewportHeight);
+          context.clip();
+          const renderedTrackX = viewportX + trackX - offset;
+          const renderedTrackY = viewportY + trackY;
+          context.drawImage(trackImage, renderedTrackX, renderedTrackY, trackWidth, trackHeight);
+
+          cards.forEach((card) => {
+            const imageX = renderedTrackX + card.x + card.imageX;
+            const imageY = renderedTrackY + card.y + card.imageY;
+            const radius = Math.min(8, card.imageWidth / 2, card.imageHeight / 2);
+            context.save();
+            context.beginPath();
+            context.moveTo(imageX + radius, imageY);
+            context.lineTo(imageX + card.imageWidth - radius, imageY);
+            context.quadraticCurveTo(
+              imageX + card.imageWidth,
+              imageY,
+              imageX + card.imageWidth,
+              imageY + radius,
+            );
+            context.lineTo(imageX + card.imageWidth, imageY + card.imageHeight);
+            context.lineTo(imageX, imageY + card.imageHeight);
+            context.lineTo(imageX, imageY + radius);
+            context.quadraticCurveTo(imageX, imageY, imageX + radius, imageY);
+            context.closePath();
+            context.clip();
+            context.drawImage(
+              card.imageCanvas,
+              imageX,
+              imageY,
+              card.imageWidth,
+              card.imageHeight,
+            );
+            context.restore();
+          });
+          context.restore();
+          frameDataUrls.push(frameCanvas.toDataURL('image/jpeg', 0.9));
+          if ((frame + 1) % 10 === 0) {
+            setExportStatus(`Rendering carousel video… ${frame + 1}/${carouselVideoFrameCount}`);
+          }
+        }
+
+        await invoke('export_carousel_video', { outputPath, frameDataUrls });
+      } finally {
+        exportContainer.remove();
+      }
+
+      setExportStatus('Carousel MP4 exported successfully.');
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : String(error));
+      setExportStatus('');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   const exportPreviewPng = async () => {
     if (!previewRef.current) return;
 
@@ -322,7 +566,16 @@ export default function FacebookAdPreviewBuilder() {
       }
       return exportVideo();
     }
-    if (mediaType === 'image') return exportPreviewPng();
+    if (mediaType === 'image') {
+      if (imageItems.length > 1) {
+        if (!nativeApp) {
+          setExportError('Carousel MP4 export is available in the Mac app.');
+          return;
+        }
+        return exportCarouselVideo();
+      }
+      return exportPreviewPng();
+    }
   };
 
   const waitForPreviewVideo = async (preview) => {
@@ -359,15 +612,11 @@ export default function FacebookAdPreviewBuilder() {
       <div className='grid lg:grid-cols-[320px_1fr] gap-6 max-w-[1200px] mx-auto items-start'>
 
 
-        <div className='bg-white rounded-xl p-4 border space-y-4 h-fit'>
+        <div className='bg-white rounded-xl p-4 border space-y-2 h-fit'>
           <h2 className='text-xl font-bold'>Meta Ad Preview Builder</h2>
 
 
 <label className="block">
-  <span className="text-sm font-medium block mb-2">
-    Page Logo
-  </span>
- 
   <div className="border rounded-xl p-4 flex items-center gap-3 hover:bg-slate-50 cursor-pointer">
     {logoUrl ? (
       <img
@@ -379,7 +628,7 @@ export default function FacebookAdPreviewBuilder() {
     )}
  
     <div>
-      <div className="font-medium">
+      <div className="font-bold text-left">
         Upload Logo
       </div>
       <div className="text-xs text-slate-500">
@@ -405,7 +654,7 @@ export default function FacebookAdPreviewBuilder() {
 
 
 <div className="flex items-center justify-between">
-  <label className="text-sm font-medium">Primary Text</label>
+  <label className="text-sm font-bold text-left">Primary Text</label>
   <span className={`text-xs ${countStyle(primaryText.length,125,250)}`}>{primaryText.length} / 125</span>
 </div>
 <textarea
@@ -416,7 +665,7 @@ export default function FacebookAdPreviewBuilder() {
 />
 
 <div className="flex items-center justify-between">
-  <label className="text-sm font-medium">Headline</label>
+  <label className="text-sm font-bold text-left">Headline</label>
   <span className={`text-xs ${countStyle(headline.length,40,60)}`}>{headline.length} / 40</span>
 </div>
 <input
@@ -427,7 +676,7 @@ export default function FacebookAdPreviewBuilder() {
 />
 
 <div className="flex items-center justify-between">
-  <label className="text-sm font-medium">Description</label>
+  <label className="text-sm font-bold text-left">Description</label>
   <span className={`text-xs ${countStyle(description.length,30,50)}`}>{description.length} / 30</span>
 </div>
 <input
@@ -437,7 +686,7 @@ export default function FacebookAdPreviewBuilder() {
   placeholder="Description"
 />
 
-<label className="text-sm font-medium block">Website URL</label>
+<label className="text-sm font-bold text-left block">Website URL</label>
 <input
   className="w-full border p-2 rounded"
   value={websiteUrl}
@@ -445,7 +694,7 @@ export default function FacebookAdPreviewBuilder() {
   placeholder="Website URL"
 />
 
-<label className="text-sm font-medium block">CTA Button Label</label>
+<label className="text-sm font-bold text-left block">CTA Button Label</label>
 <select
   className="w-full border p-2 rounded"
   value={cta}
@@ -458,7 +707,7 @@ export default function FacebookAdPreviewBuilder() {
 
           
 <div className="block">
-  <span className="text-sm font-medium block mb-2">
+  <span className="text-sm font-bold text-left block mb-2">
     Creative (JPG, PNG, MP4, or MOV)
   </span>
 
@@ -503,14 +752,19 @@ export default function FacebookAdPreviewBuilder() {
                 {mediaType === 'video'
                   ? 'Render the video inside the full ad placement with copy, branding, and controls.'
                   : imageItems.length > 1
-                    ? 'Export the full Meta ad placement, including each carousel card.'
+                    ? 'Create a 3-second MP4 that scrolls through the carousel cards.'
                   : 'Export the full Meta ad placement, including copy, logo, and UI.'}
               </div>
             </div>
             <button
               type="button"
               onClick={exportCreative}
-              disabled={!mediaType || isExporting || (mediaType === 'video' && (!nativeApp || !videoInfo))}
+              disabled={
+                !mediaType
+                || isExporting
+                || (mediaType === 'video' && (!nativeApp || !videoInfo))
+                || (imageItems.length > 1 && !nativeApp)
+              }
               className="w-full bg-blue-600 text-white p-2 rounded disabled:opacity-60"
             >
               {isExporting
@@ -518,11 +772,16 @@ export default function FacebookAdPreviewBuilder() {
                 : mediaType === 'video'
                   ? 'Export MP4'
                   : mediaType === 'image'
-                    ? 'Export PNG'
+                    ? imageItems.length > 1
+                      ? 'Export Carousel MP4'
+                      : 'Export PNG'
                     : 'Choose a creative'}
             </button>
             {mediaType === 'video' && !nativeApp && (
               <p className="text-xs text-amber-700">MP4 export is available in the Mac app.</p>
+            )}
+            {imageItems.length > 1 && !nativeApp && (
+              <p className="text-xs text-amber-700">Carousel MP4 export is available in the Mac app.</p>
             )}
             {exportStatus && <p role="status" className="text-xs text-slate-600">{exportStatus}</p>}
             {exportError && <p role="alert" className="text-xs text-red-600">{exportError}</p>}
@@ -578,22 +837,25 @@ export default function FacebookAdPreviewBuilder() {
                 <div
                   role='region'
                   aria-label='Image carousel preview'
-                  className='flex snap-x snap-mandatory gap-3 overflow-x-auto'
+                  data-carousel-viewport
+                  className='overflow-x-auto snap-x snap-mandatory'
                 >
-                  {imageItems.map((item, index) => (
-                    <div
-                      key={`${item.name}-${index}`}
-                      className='w-[250px] shrink-0 snap-start overflow-hidden rounded-lg border bg-white'
-                    >
-                      <img src={item.url} alt={item.name} className='aspect-square w-full object-cover' />
-                      <div className='border-t bg-[#f7f8fa] p-3'>
-                        <div className='text-[11px] uppercase text-slate-500'>{websiteUrl}</div>
-                        <div className='font-semibold text-[17px]'>{previewHeadline}</div>
-                        <div className='text-sm text-slate-600'>{previewDescription}</div>
-                        <button className='mt-3 rounded bg-[#e4e6eb] px-4 py-2 font-semibold'>{cta}</button>
+                  <div data-carousel-track className='flex w-max gap-3'>
+                    {imageItems.map((item, index) => (
+                      <div
+                        key={`${item.name}-${index}`}
+                        className='w-[400px] shrink-0 snap-start overflow-hidden rounded-lg border bg-white'
+                      >
+                        <img src={item.url} alt={item.name} className='aspect-square w-full object-cover' />
+                        <div className='border-t bg-[#f7f8fa] p-3'>
+                          <div className='text-[11px] uppercase text-slate-500'>{websiteUrl}</div>
+                          <div className='font-semibold text-[17px]'>{previewHeadline}</div>
+                          <div className='text-sm text-slate-600'>{previewDescription}</div>
+                          <button className='mt-3 rounded bg-[#e4e6eb] px-4 py-2 font-semibold'>{cta}</button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
               </div>
             ) : mediaUrl ? (
