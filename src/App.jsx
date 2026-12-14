@@ -78,6 +78,12 @@ export default function FacebookAdPreviewBuilder() {
   const countStyle = (count, rec, max) =>
     count > max ? 'text-red-600' : count > rec ? 'text-amber-600' : 'text-green-600';
 
+  const truncateForPreview = (text, max) =>
+    text.length > max ? `${text.slice(0, max)}…` : text;
+
+  const previewHeadline = truncateForPreview(headline, 40);
+  const previewDescription = truncateForPreview(description, 30);
+
   const chooseNativeCreative = async () => {
     setExportError('');
     setExportStatus('');
@@ -360,7 +366,10 @@ export default function FacebookAdPreviewBuilder() {
           />
 
 
-<label className="text-sm font-medium block">Primary Text</label>
+<div className="flex items-center justify-between">
+  <label className="text-sm font-medium">Primary Text</label>
+  <span className={`text-xs ${countStyle(primaryText.length,125,250)}`}>{primaryText.length} / 125</span>
+</div>
 <textarea
   className="w-full border p-2 rounded min-h-[120px]"
   value={primaryText}
@@ -368,7 +377,10 @@ export default function FacebookAdPreviewBuilder() {
   placeholder="Primary Text"
 />
 
-<label className="text-sm font-medium block">Headline</label>
+<div className="flex items-center justify-between">
+  <label className="text-sm font-medium">Headline</label>
+  <span className={`text-xs ${countStyle(headline.length,40,60)}`}>{headline.length} / 40</span>
+</div>
 <input
   className="w-full border p-2 rounded"
   value={headline}
@@ -376,7 +388,10 @@ export default function FacebookAdPreviewBuilder() {
   placeholder="Headline"
 />
 
-<label className="text-sm font-medium block">Description</label>
+<div className="flex items-center justify-between">
+  <label className="text-sm font-medium">Description</label>
+  <span className={`text-xs ${countStyle(description.length,30,50)}`}>{description.length} / 30</span>
+</div>
 <input
   className="w-full border p-2 rounded"
   value={description}
@@ -472,17 +487,6 @@ export default function FacebookAdPreviewBuilder() {
           />
 
 
-          <div className='border-t pt-3 text-sm space-y-1'>
-            <div className={countStyle(primaryText.length,125,250)}>
-              Primary Text: {primaryText.length} / 125
-            </div>
-            <div className={countStyle(headline.length,40,60)}>
-              Headline: {headline.length} / 40
-            </div>
-            <div className={countStyle(description.length,30,50)}>
-              Description: {description.length} / 30
-            </div>
-          </div>
         </div>
 
 
@@ -533,11 +537,29 @@ export default function FacebookAdPreviewBuilder() {
   {websiteUrl}
 </div>
 
-                <div contentEditable suppressContentEditableWarning onBlur={(e) => setHeadline(e.currentTarget.textContent)} className='font-semibold text-[17px]'>
-                  {headline}
+                <div
+                  contentEditable
+                  suppressContentEditableWarning
+                  onBlur={(e) => {
+                    if (e.currentTarget.textContent !== previewHeadline) {
+                      setHeadline(e.currentTarget.textContent);
+                    }
+                  }}
+                  className='font-semibold text-[17px]'
+                >
+                  {previewHeadline}
                 </div>
-                <div contentEditable suppressContentEditableWarning onBlur={(e) => setDescription(e.currentTarget.textContent)} className='text-sm text-slate-600'>
-                  {description}
+                <div
+                  contentEditable
+                  suppressContentEditableWarning
+                  onBlur={(e) => {
+                    if (e.currentTarget.textContent !== previewDescription) {
+                      setDescription(e.currentTarget.textContent);
+                    }
+                  }}
+                  className='text-sm text-slate-600'
+                >
+                  {previewDescription}
                 </div>
               </div>
               <button className='bg-[#e4e6eb] px-4 py-2 rounded font-semibold'>{cta}</button>
