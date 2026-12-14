@@ -24,6 +24,7 @@ export default function FacebookAdPreviewBuilder() {
   const [description, setDescription] = useState('Explore resources today.');
   const [cta, setCta] = useState('Learn more');
   const [mediaUrl, setMediaUrl] = useState(null);
+  const [imageItems, setImageItems] = useState([]);
   const [mediaType, setMediaType] = useState(null);
   const [mediaName, setMediaName] = useState('');
   const [logoUrl, setLogoUrl] = useState(null);  
@@ -92,30 +93,46 @@ export default function FacebookAdPreviewBuilder() {
     setExportStatus('');
 
     try {
-      const selectedPath = await open({
-        multiple: false,
+      const selectedPaths = await open({
+        multiple: true,
         filters: [{ name: 'Ad creative', extensions: ['jpg', 'jpeg', 'png', 'mp4', 'mov'] }],
       });
 
-      if (typeof selectedPath !== 'string') return;
+      if (!selectedPaths) return;
 
-      const fileName = selectedPath.split(/[\\/]/).pop() || selectedPath;
-      const selectedType = mediaTypeFromName(fileName);
-      if (!selectedType) {
+      const paths = Array.isArray(selectedPaths) ? selectedPaths : [selectedPaths];
+      const selectedFiles = paths.map((path) => {
+        const name = path.split(/[\\/]/).pop() || path;
+        return { path, name, type: mediaTypeFromName(name) };
+      });
+      if (selectedFiles.some((file) => !file.type)) {
         throw new Error('Choose a JPG, PNG, MP4, or MOV file.');
       }
+      if (selectedFiles.length > 1 && selectedFiles.some((file) => file.type === 'video')) {
+        throw new Error('Choose multiple images or a single video.');
+      }
 
-      setMediaUrl(convertFileSrc(selectedPath));
-      setMediaType(selectedType);
-      setMediaName(fileName);
-      setNativeVideoPath(selectedType === 'video' ? selectedPath : null);
+      const [selectedFile] = selectedFiles;
+      setMediaUrl(convertFileSrc(selectedFile.path));
+      setMediaType(selectedFile.type);
+      setMediaName(selectedFiles.length > 1 ? `${selectedFiles.length} images selected` : selectedFile.name);
+      setImageItems(
+        selectedFile.type === 'image'
+          ? selectedFiles.map(({ path, name }) => ({ url: convertFileSrc(path), name }))
+          : [],
+      );
+      setNativeVideoPath(selectedFile.type === 'video' ? selectedFile.path : null);
       setVideoInfo(null);
-      if (selectedType === 'video') {
-        const metadata = await invoke('probe_video', { inputPath: selectedPath });
+      if (selectedFile.type === 'video') {
+        const metadata = await invoke('probe_video', { inputPath: selectedFile.path });
         setVideoInfo(metadata);
         setExportStatus(`Ready · ${metadata.width} × ${metadata.height} · ${metadata.duration.toFixed(1)} seconds`);
       } else {
-        setExportStatus('Image ready to export as PNG.');
+        setExportStatus(
+          selectedFiles.length > 1
+            ? `${selectedFiles.length} images ready to export as PNG.`
+            : 'Image ready to export as PNG.',
+        );
       }
     } catch (error) {
       setExportError(error instanceof Error ? error.message : String(error));
@@ -131,23 +148,41 @@ export default function FacebookAdPreviewBuilder() {
   };
 
   const uploadCreative = (e) => {
-    const file = e.target.files?.[0];
+    const files = Array.from(e.target.files || []);
     e.target.value = '';
-    if (!file) return;
+    if (files.length === 0) return;
 
-    const selectedType = mediaTypeFromName(file.name);
-    if (!selectedType) {
+    const selectedFiles = files.map((file) => ({
+      file,
+      type: mediaTypeFromName(file.name),
+    }));
+    if (selectedFiles.some(({ type }) => !type)) {
       setExportError('Choose a JPG, PNG, MP4, or MOV file.');
       return;
     }
+    if (selectedFiles.length > 1 && selectedFiles.some(({ type }) => type === 'video')) {
+      setExportError('Choose multiple images or a single video.');
+      return;
+    }
 
-    setMediaUrl(URL.createObjectURL(file));
-    setMediaType(selectedType);
-    setMediaName(file.name);
+    const [selectedFile] = selectedFiles;
+    const urls = selectedFile.type === 'image'
+      ? selectedFiles.map(({ file }) => ({ url: URL.createObjectURL(file), name: file.name }))
+      : [];
+    setMediaUrl(urls[0]?.url || URL.createObjectURL(selectedFile.file));
+    setMediaType(selectedFile.type);
+    setMediaName(selectedFiles.length > 1 ? `${selectedFiles.length} images selected` : selectedFile.file.name);
+    setImageItems(urls);
     setNativeVideoPath(null);
     setVideoInfo(null);
     setExportError('');
-    setExportStatus(selectedType === 'image' ? 'Image ready to export as PNG.' : '');
+    setExportStatus(
+      selectedFile.type === 'image'
+        ? selectedFiles.length > 1
+          ? `${selectedFiles.length} images ready to export as PNG.`
+          : 'Image ready to export as PNG.'
+        : '',
+    );
   };
 
   const exportVideo = async () => {
@@ -441,7 +476,11 @@ export default function FacebookAdPreviewBuilder() {
     <div className="text-sm text-slate-500 mt-1">
       JPG, PNG, MP4, or MOV
     </div>
- 
+
+    <div className="text-xs text-slate-500 mt-1">
+      Select multiple images for a carousel, or choose one video
+    </div>
+
     <div className="text-xs text-slate-400 mt-2">
       Click to browse
     </div>
@@ -451,6 +490,7 @@ export default function FacebookAdPreviewBuilder() {
     type="file"
     ref={creativeInputRef}
     accept=".jpg,.jpeg,.png,.mp4,.mov"
+    multiple
     onChange={uploadCreative}
     className="hidden"
   />
@@ -462,6 +502,8 @@ export default function FacebookAdPreviewBuilder() {
               <div className="text-xs text-slate-500">
                 {mediaType === 'video'
                   ? 'Render the video inside the full ad placement with copy, branding, and controls.'
+                  : imageItems.length > 1
+                    ? 'Export the full Meta ad placement, including each carousel card.'
                   : 'Export the full Meta ad placement, including copy, logo, and UI.'}
               </div>
             </div>
@@ -529,17 +571,39 @@ export default function FacebookAdPreviewBuilder() {
               </div>
             </div>
 
-            {mediaUrl ? (
-              mediaType === 'video' ? (
-                <video controls className='w-full bg-black'><source src={mediaUrl} /></video>
-              ) : (
-                <img src={mediaUrl} alt='' className='w-full object-cover' />
-              )
+            {mediaType === 'video' && mediaUrl ? (
+              <video controls className='w-full bg-black'><source src={mediaUrl} /></video>
+            ) : imageItems.length > 1 ? (
+              <div className='bg-[#f0f2f5] p-3'>
+                <div
+                  role='region'
+                  aria-label='Image carousel preview'
+                  className='flex snap-x snap-mandatory gap-3 overflow-x-auto'
+                >
+                  {imageItems.map((item, index) => (
+                    <div
+                      key={`${item.name}-${index}`}
+                      className='w-[250px] shrink-0 snap-start overflow-hidden rounded-lg border bg-white'
+                    >
+                      <img src={item.url} alt={item.name} className='aspect-square w-full object-cover' />
+                      <div className='border-t bg-[#f7f8fa] p-3'>
+                        <div className='text-[11px] uppercase text-slate-500'>{websiteUrl}</div>
+                        <div className='font-semibold text-[17px]'>{previewHeadline}</div>
+                        <div className='text-sm text-slate-600'>{previewDescription}</div>
+                        <button className='mt-3 rounded bg-[#e4e6eb] px-4 py-2 font-semibold'>{cta}</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : mediaUrl ? (
+              <img src={mediaUrl} alt='' className='w-full object-cover' />
             ) : (
               <div className='aspect-[4/5] bg-slate-200 flex items-center justify-center'>Upload creative</div>
             )}
 
 
+            {imageItems.length <= 1 && (
             <div className='bg-[#f7f8fa] border-t px-4 py-3 flex justify-between items-center'>
               <div>
                 <div
@@ -578,6 +642,7 @@ export default function FacebookAdPreviewBuilder() {
               </div>
               <button className='bg-[#e4e6eb] px-4 py-2 rounded font-semibold'>{cta}</button>
             </div>
+            )}
 
 
             <div className='grid grid-cols-4 border-t text-center text-slate-600 text-sm'>
