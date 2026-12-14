@@ -11,6 +11,8 @@ const mediaTypeFromName = (name) => {
   return null;
 };
 
+const ctaOptions = ['Sign up', 'Contact us', 'Get updates', 'Subscribe', 'Watch more', 'Learn more'];
+
 export default function FacebookAdPreviewBuilder() {
   const previewRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -20,7 +22,7 @@ export default function FacebookAdPreviewBuilder() {
   const [primaryText, setPrimaryText] = useState('Help students thrive with evidence-based classroom resources and professional learning opportunities.');
   const [headline, setHeadline] = useState('Support Every Learner');
   const [description, setDescription] = useState('Explore resources today.');
-  const [cta] = useState('Learn More');
+  const [cta, setCta] = useState('Learn more');
   const [mediaUrl, setMediaUrl] = useState(null);
   const [mediaType, setMediaType] = useState(null);
   const [mediaName, setMediaName] = useState('');
@@ -62,7 +64,8 @@ export default function FacebookAdPreviewBuilder() {
       setPrimaryText(data.primaryText || '');
       setHeadline(data.headline || '');
       setDescription(data.description || '');
-      setWebsiteUrl(data.websiteUrl || '');      
+      setWebsiteUrl(data.websiteUrl || '');
+      setCta(ctaOptions.includes(data.cta) ? data.cta : 'Learn more');
     };
     reader.readAsText(file);
   };
@@ -406,6 +409,17 @@ export default function FacebookAdPreviewBuilder() {
   onChange={(e) => setWebsiteUrl(e.target.value)}
   placeholder="Website URL"
 />
+
+<label className="text-sm font-medium block">CTA Button Label</label>
+<select
+  className="w-full border p-2 rounded"
+  value={cta}
+  onChange={(e) => setCta(e.target.value)}
+>
+  {ctaOptions.map((option) => (
+    <option key={option} value={option}>{option}</option>
+  ))}
+</select>
 
           
 <div className="block">
