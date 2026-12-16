@@ -216,6 +216,7 @@ export default function FacebookAdPreviewBuilder() {
       }
 
       await waitForPreviewVideo(preview);
+      await waitForPreviewImages(preview);
       const previewBounds = preview.getBoundingClientRect();
       const creativeBounds = videoElement.getBoundingClientRect();
       const capturedLayout = await toPng(preview, {
@@ -524,8 +525,10 @@ export default function FacebookAdPreviewBuilder() {
         }
       }
 
-      await waitForPreviewVideo(previewRef.current);
-      const pngDataUrl = await toPng(previewRef.current, {
+      const preview = previewRef.current;
+      await waitForPreviewVideo(preview);
+      await waitForPreviewImages(preview);
+      const pngDataUrl = await toPng(preview, {
         pixelRatio: 2,
         backgroundColor: '#ffffff',
       });
@@ -604,6 +607,16 @@ export default function FacebookAdPreviewBuilder() {
       video.addEventListener('loadeddata', onLoaded, { once: true });
       video.addEventListener('error', onError, { once: true });
     });
+  };
+
+  const waitForPreviewImages = async (preview) => {
+    try {
+      await Promise.all(
+        Array.from(preview.querySelectorAll('img'), (image) => image.decode()),
+      );
+    } catch {
+      throw new Error('Could not load an image for the ad preview. Check the uploaded logo and creative, then try again.');
+    }
   };
 
 
