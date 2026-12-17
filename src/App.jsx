@@ -709,8 +709,6 @@ export default function FacebookAdPreviewBuilder() {
         if (!image.naturalWidth || !image.naturalHeight) {
           throw new Error('The image has no drawable pixels.');
         }
-        if (!image.src.startsWith('blob:')) return;
-
         const canvas = document.createElement('canvas');
         canvas.width = image.naturalWidth;
         canvas.height = image.naturalHeight;
@@ -728,6 +726,10 @@ export default function FacebookAdPreviewBuilder() {
         await decodeImage(image);
       }),
     );
+    if (document.fonts) await document.fonts.ready;
+    await new Promise((resolve) => window.requestAnimationFrame(
+      () => window.requestAnimationFrame(resolve),
+    ));
   };
 
 
