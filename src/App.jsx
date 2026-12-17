@@ -1,6 +1,6 @@
 
 import React, { useState, useRef } from 'react';
-import { toPng } from 'html-to-image';
+import html2canvas from 'html2canvas-pro';
 import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import defaultLogoUrl from './assets/etfo-logo-avatar.png';
@@ -34,11 +34,43 @@ const decodeImage = async (image) => {
   }
 };
 
-const renderPng = async (element, options) => {
+const canvasHasPixelVariation = (canvas) => {
+  const context = canvas.getContext('2d');
+  if (!context || canvas.width === 0 || canvas.height === 0) return false;
+
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+  const firstPixel = pixels.slice(0, 4);
+  for (let index = 4; index < pixels.length; index += 4) {
+    if (
+      Math.abs(pixels[index] - firstPixel[0]) > 8
+      || Math.abs(pixels[index + 1] - firstPixel[1]) > 8
+      || Math.abs(pixels[index + 2] - firstPixel[2]) > 8
+      || Math.abs(pixels[index + 3] - firstPixel[3]) > 8
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const renderCanvas = async (element, options = {}) => {
+  const bounds = element.getBoundingClientRect();
+  const width = options.width ?? bounds.width;
+  const height = options.height ?? bounds.height;
+  if (width <= 0 || height <= 0) {
+    throw new Error('Could not determine the ad preview size for export.');
+  }
+
   let timeoutId;
   try {
-    return await Promise.race([
-      toPng(element, options),
+    const canvas = await Promise.race([
+      html2canvas(element, {
+        width,
+        height,
+        scale: options.pixelRatio ?? 1,
+        backgroundColor: options.backgroundColor ?? '#ffffff',
+        logging: false,
+      }),
       new Promise((_, reject) => {
         timeoutId = window.setTimeout(
           () => reject(new Error('Preview rendering took too long. Try a smaller creative and export again.')),
@@ -46,10 +78,23 @@ const renderPng = async (element, options) => {
         );
       }),
     ]);
+    if (!canvasHasPixelVariation(canvas)) {
+      throw new Error('The ad preview rendered blank. Try exporting again.');
+    }
+    return canvas;
   } finally {
     window.clearTimeout(timeoutId);
   }
 };
+
+const renderPng = async (element, options) =>
+  (await renderCanvas(element, options)).toDataURL('image/png');
+
+const renderStaticPng = async (element) =>
+  (await renderCanvas(element, {
+    pixelRatio: 2,
+    backgroundColor: '#ffffff',
+  })).toDataURL('image/png');
 
 const overlayPreviewLogo = async (pngDataUrl, preview) => {
   const logo = preview.querySelector('[data-preview-logo]');
@@ -204,12 +249,15 @@ export default function FacebookAdPreviewBuilder() {
       }
 
       const [selectedFile] = selectedFiles;
-      setMediaUrl(convertFileSrc(selectedFile.path));
+      const imageDataUrls = selectedFile.type === 'image'
+        ? await Promise.all(selectedFiles.map(({ path }) => invoke('read_image_data', { inputPath: path })))
+        : [];
+      setMediaUrl(selectedFile.type === 'image' ? imageDataUrls[0] : convertFileSrc(selectedFile.path));
       setMediaType(selectedFile.type);
       setMediaName(selectedFiles.length > 1 ? `${selectedFiles.length} images selected` : selectedFile.name);
       setImageItems(
         selectedFile.type === 'image'
-          ? selectedFiles.map(({ path, name }) => ({ url: convertFileSrc(path), name, path }))
+          ? selectedFiles.map(({ path, name }, index) => ({ url: imageDataUrls[index], name, path }))
           : [],
       );
       setNativeVideoPath(selectedFile.type === 'video' ? selectedFile.path : null);
@@ -309,10 +357,25 @@ export default function FacebookAdPreviewBuilder() {
       await waitForPreviewImages(preview);
       const previewBounds = preview.getBoundingClientRect();
       const creativeBounds = videoElement.getBoundingClientRect();
-      const capturedLayout = await overlayPreviewLogo(await renderPng(preview, {
-        pixelRatio: 2,
-        backgroundColor: '#ffffff',
-      }), preview);
+      if (creativeBounds.width <= 0 || creativeBounds.height <= 0) {
+        throw new Error('Could not determine the video area in the ad preview.');
+      }
+      const videoPlaceholder = document.createElement('div');
+      videoPlaceholder.className = videoElement.className;
+      videoPlaceholder.style.display = 'block';
+      videoPlaceholder.style.width = `${creativeBounds.width}px`;
+      videoPlaceholder.style.height = `${creativeBounds.height}px`;
+      videoElement.replaceWith(videoPlaceholder);
+      let renderedLayout;
+      try {
+        renderedLayout = await renderPng(preview, {
+          pixelRatio: 2,
+          backgroundColor: '#ffffff',
+        });
+      } finally {
+        videoPlaceholder.replaceWith(videoElement);
+      }
+      const capturedLayout = await overlayPreviewLogo(renderedLayout, preview);
       const overlayImage = new Image();
       overlayImage.src = capturedLayout;
       await overlayImage.decode();
@@ -415,7 +478,13 @@ export default function FacebookAdPreviewBuilder() {
           const height = image.clientHeight;
           const canvas = document.createElement('canvas');
           const context = canvas.getContext('2d');
-          if (!context || width < 1 || height < 1) {
+          if (
+            !context
+            || width < 1
+            || height < 1
+            || image.naturalWidth < 1
+            || image.naturalHeight < 1
+          ) {
             throw new Error('Could not prepare a carousel image for video export.');
           }
 
@@ -510,7 +579,7 @@ export default function FacebookAdPreviewBuilder() {
         });
         const trackImage = new Image();
         trackImage.src = trackDataUrl;
-        await trackImage.decode();
+        await decodeImage(trackImage);
 
         track.remove();
         viewport.style.overflow = 'hidden';
@@ -521,7 +590,7 @@ export default function FacebookAdPreviewBuilder() {
         }), exportPreview);
         const shellImage = new Image();
         shellImage.src = shellDataUrl;
-        await shellImage.decode();
+        await decodeImage(shellImage);
 
         const frameCanvas = document.createElement('canvas');
         frameCanvas.width = Math.round(previewBounds.width);
@@ -621,10 +690,7 @@ export default function FacebookAdPreviewBuilder() {
       const preview = previewRef.current;
       await waitForPreviewVideo(preview);
       await waitForPreviewImages(preview);
-      const pngDataUrl = await overlayPreviewLogo(await renderPng(preview, {
-        pixelRatio: 2,
-        backgroundColor: '#ffffff',
-      }), preview);
+      const pngDataUrl = await overlayPreviewLogo(await renderStaticPng(preview), preview);
 
       if (nativeApp) {
         await invoke('save_png', { outputPath, pngDataUrl });
@@ -709,6 +775,8 @@ export default function FacebookAdPreviewBuilder() {
         if (!image.naturalWidth || !image.naturalHeight) {
           throw new Error('The image has no drawable pixels.');
         }
+        if (image.src.startsWith('data:image/')) return;
+
         const canvas = document.createElement('canvas');
         canvas.width = image.naturalWidth;
         canvas.height = image.naturalHeight;

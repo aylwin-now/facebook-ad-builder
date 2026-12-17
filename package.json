@@ -17,7 +17,7 @@
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
-    "html-to-image": "^1.11.13",
+    "html2canvas-pro": "^2.6.7",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "remotion": "^4.0.548",

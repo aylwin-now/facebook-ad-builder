@@ -84,6 +84,35 @@ fn write_carousel_frames(frame_data_urls: &[String], frames_dir: &Path) -> Resul
     Ok(())
 }
 
+fn image_file_data_url(image_path: &str) -> Result<String, String> {
+    let path = Path::new(image_path);
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| "Images must be JPG, JPEG, or PNG files.".to_string())?;
+    let content_type = match extension.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        _ => return Err("Images must be JPG, JPEG, or PNG files.".to_string()),
+    };
+    let image =
+        fs::read(path).map_err(|error| format!("Could not read the selected image: {error}"))?;
+    let valid_image = match content_type {
+        "image/jpeg" => image.starts_with(&[0xff, 0xd8, 0xff]),
+        "image/png" => image.starts_with(b"\x89PNG\r\n\x1a\n"),
+        _ => false,
+    };
+    if !valid_image {
+        return Err("The selected file is not a valid image.".to_string());
+    }
+
+    Ok(format!(
+        "data:{content_type};base64,{}",
+        STANDARD.encode(image)
+    ))
+}
+
 fn read_carousel_image_data(image_paths: &[String]) -> Result<Vec<String>, String> {
     if image_paths.len() < 2 {
         return Err("A carousel video requires at least two images.".to_string());
@@ -91,36 +120,7 @@ fn read_carousel_image_data(image_paths: &[String]) -> Result<Vec<String>, Strin
 
     image_paths
         .iter()
-        .map(|image_path| {
-            let path = Path::new(image_path);
-            let extension = path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .map(str::to_ascii_lowercase)
-                .ok_or_else(|| "Carousel images must be JPG, JPEG, or PNG files.".to_string())?;
-            let content_type = match extension.as_str() {
-                "jpg" | "jpeg" => "image/jpeg",
-                "png" => "image/png",
-                _ => {
-                    return Err("Carousel images must be JPG, JPEG, or PNG files.".to_string());
-                }
-            };
-            let image = fs::read(path)
-                .map_err(|error| format!("Could not read a carousel image: {error}"))?;
-            let valid_image = match content_type {
-                "image/jpeg" => image.starts_with(&[0xff, 0xd8, 0xff]),
-                "image/png" => image.starts_with(b"\x89PNG\r\n\x1a\n"),
-                _ => false,
-            };
-            if !valid_image {
-                return Err("A selected carousel file is not a valid image.".to_string());
-            }
-
-            Ok(format!(
-                "data:{content_type};base64,{}",
-                STANDARD.encode(image)
-            ))
-        })
+        .map(|path| image_file_data_url(path))
         .collect()
 }
 
@@ -342,6 +342,11 @@ fn export_video(
 }
 
 #[tauri::command]
+fn read_image_data(input_path: String) -> Result<String, String> {
+    image_file_data_url(&input_path)
+}
+
+#[tauri::command]
 fn read_carousel_images(image_paths: Vec<String>) -> Result<Vec<String>, String> {
     read_carousel_image_data(&image_paths)
 }
@@ -435,8 +440,8 @@ fn save_png(output_path: String, png_data_url: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CAROUSEL_FRAME_COUNT, CreativeRect, read_carousel_image_data, save_png,
-        validate_creative_rect, write_carousel_frames,
+        CAROUSEL_FRAME_COUNT, CreativeRect, image_file_data_url, read_carousel_image_data,
+        save_png, validate_creative_rect, write_carousel_frames,
     };
     use base64::{Engine, engine::general_purpose::STANDARD};
     use std::fs;
@@ -570,6 +575,21 @@ mod tests {
 
         assert!(read_carousel_image_data(&paths).is_err());
     }
+
+    #[test]
+    fn reads_selected_image_as_a_data_url() {
+        let directory = tempfile::tempdir().unwrap();
+        let image_path = directory.path().join("selected.png");
+        let image_bytes = b"\x89PNG\r\n\x1a\nimage";
+        fs::write(&image_path, image_bytes).unwrap();
+
+        let data_url = image_file_data_url(&image_path.to_string_lossy()).unwrap();
+
+        assert_eq!(
+            data_url,
+            format!("data:image/png;base64,{}", STANDARD.encode(image_bytes))
+        );
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -589,6 +609,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             probe_video,
             export_video,
+            read_image_data,
             read_carousel_images,
             export_carousel_video,
             save_png
