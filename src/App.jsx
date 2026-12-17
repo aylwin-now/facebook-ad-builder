@@ -3,6 +3,7 @@ import React, { useState, useRef } from 'react';
 import { toPng } from 'html-to-image';
 import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
+import defaultLogoUrl from './assets/etfo-logo-avatar.png';
 
 const mediaTypeFromName = (name) => {
   const extension = name.split('.').pop()?.toLowerCase();
@@ -13,6 +14,95 @@ const mediaTypeFromName = (name) => {
 
 const ctaOptions = ['Sign up', 'Contact us', 'Get updates', 'Subscribe', 'Watch more', 'Learn more'];
 const carouselVideoFrameCount = 90;
+const imageDecodeTimeoutMs = 15000;
+const pngRenderTimeoutMs = 60000;
+
+const decodeImage = async (image) => {
+  let timeoutId;
+  try {
+    await Promise.race([
+      image.decode(),
+      new Promise((_, reject) => {
+        timeoutId = window.setTimeout(
+          () => reject(new Error('An image took too long to load. Try re-uploading it.')),
+          imageDecodeTimeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+};
+
+const renderPng = async (element, options) => {
+  let timeoutId;
+  try {
+    return await Promise.race([
+      toPng(element, options),
+      new Promise((_, reject) => {
+        timeoutId = window.setTimeout(
+          () => reject(new Error('Preview rendering took too long. Try a smaller creative and export again.')),
+          pngRenderTimeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+};
+
+const overlayPreviewLogo = async (pngDataUrl, preview) => {
+  const logo = preview.querySelector('[data-preview-logo]');
+  if (!logo) return pngDataUrl;
+
+  const exportedImage = new Image();
+  exportedImage.src = pngDataUrl;
+  await decodeImage(exportedImage);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = exportedImage.naturalWidth;
+  canvas.height = exportedImage.naturalHeight;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Could not prepare the exported image.');
+  context.drawImage(exportedImage, 0, 0);
+
+  const previewBounds = preview.getBoundingClientRect();
+  const logoBounds = logo.getBoundingClientRect();
+  if (previewBounds.width <= 0 || previewBounds.height <= 0) {
+    throw new Error('Could not determine the ad preview size for export.');
+  }
+  const scaleX = canvas.width / previewBounds.width;
+  const scaleY = canvas.height / previewBounds.height;
+  const x = (logoBounds.left - previewBounds.left) * scaleX;
+  const y = (logoBounds.top - previewBounds.top) * scaleY;
+  const width = logoBounds.width * scaleX;
+  const height = logoBounds.height * scaleY;
+  const sourceWidth = logo.naturalWidth || logo.width;
+  const sourceHeight = logo.naturalHeight || logo.height;
+  if (width <= 0 || height <= 0 || sourceWidth <= 0 || sourceHeight <= 0) {
+    throw new Error('Could not determine the logo area for export.');
+  }
+
+  const coverScale = Math.max(width / sourceWidth, height / sourceHeight);
+  const drawWidth = sourceWidth * coverScale;
+  const drawHeight = sourceHeight * coverScale;
+  context.save();
+  context.beginPath();
+  context.arc(x + width / 2, y + height / 2, Math.min(width, height) / 2, 0, Math.PI * 2);
+  context.clip();
+  context.fillStyle = '#ffffff';
+  context.fillRect(x, y, width, height);
+  context.drawImage(
+    logo,
+    x + (width - drawWidth) / 2,
+    y + (height - drawHeight) / 2,
+    drawWidth,
+    drawHeight,
+  );
+  context.restore();
+
+  return canvas.toDataURL('image/png');
+};
 
 export default function FacebookAdPreviewBuilder() {
   const previewRef = useRef(null);
@@ -28,7 +118,7 @@ export default function FacebookAdPreviewBuilder() {
   const [imageItems, setImageItems] = useState([]);
   const [mediaType, setMediaType] = useState(null);
   const [mediaName, setMediaName] = useState('');
-  const [logoUrl, setLogoUrl] = useState(null);  
+  const [logoUrl, setLogoUrl] = useState(defaultLogoUrl);
   const [websiteUrl, setWebsiteUrl] = useState('yourwebsite.com');
   const [nativeVideoPath, setNativeVideoPath] = useState(null);
   const [videoInfo, setVideoInfo] = useState(null);
@@ -219,10 +309,10 @@ export default function FacebookAdPreviewBuilder() {
       await waitForPreviewImages(preview);
       const previewBounds = preview.getBoundingClientRect();
       const creativeBounds = videoElement.getBoundingClientRect();
-      const capturedLayout = await toPng(preview, {
+      const capturedLayout = await overlayPreviewLogo(await renderPng(preview, {
         pixelRatio: 2,
         backgroundColor: '#ffffff',
-      });
+      }), preview);
       const overlayImage = new Image();
       overlayImage.src = capturedLayout;
       await overlayImage.decode();
@@ -317,7 +407,7 @@ export default function FacebookAdPreviewBuilder() {
           image.src = imageDataUrls[index];
         });
         const previewImages = Array.from(exportPreview.querySelectorAll('img'));
-        await Promise.all(previewImages.map((image) => image.decode()));
+        await Promise.all(previewImages.map(decodeImage));
         if (document.fonts) await document.fonts.ready;
 
         const rasterizeImage = (image) => {
@@ -336,6 +426,9 @@ export default function FacebookAdPreviewBuilder() {
           canvas.style.height = `${height}px`;
           canvas.setAttribute('role', 'img');
           canvas.setAttribute('aria-label', image.alt);
+          if (image.hasAttribute('data-preview-logo')) {
+            canvas.setAttribute('data-preview-logo', '');
+          }
 
           const scale = Math.max(width / image.naturalWidth, height / image.naturalHeight);
           const sourceWidth = width / scale;
@@ -409,7 +502,7 @@ export default function FacebookAdPreviewBuilder() {
         await new Promise((resolve) => window.requestAnimationFrame(
           () => window.requestAnimationFrame(resolve),
         ));
-        const trackDataUrl = await toPng(track, {
+        const trackDataUrl = await renderPng(track, {
           width: trackWidth,
           height: trackHeight,
           pixelRatio: 1,
@@ -422,10 +515,10 @@ export default function FacebookAdPreviewBuilder() {
         track.remove();
         viewport.style.overflow = 'hidden';
         viewport.appendChild(stripPlaceholder);
-        const shellDataUrl = await toPng(exportPreview, {
+        const shellDataUrl = await overlayPreviewLogo(await renderPng(exportPreview, {
           pixelRatio: 1,
           backgroundColor: '#ffffff',
-        });
+        }), exportPreview);
         const shellImage = new Image();
         shellImage.src = shellDataUrl;
         await shellImage.decode();
@@ -528,10 +621,10 @@ export default function FacebookAdPreviewBuilder() {
       const preview = previewRef.current;
       await waitForPreviewVideo(preview);
       await waitForPreviewImages(preview);
-      const pngDataUrl = await toPng(preview, {
+      const pngDataUrl = await overlayPreviewLogo(await renderPng(preview, {
         pixelRatio: 2,
         backgroundColor: '#ffffff',
-      });
+      }), preview);
 
       if (nativeApp) {
         await invoke('save_png', { outputPath, pngDataUrl });
@@ -610,13 +703,31 @@ export default function FacebookAdPreviewBuilder() {
   };
 
   const waitForPreviewImages = async (preview) => {
-    try {
-      await Promise.all(
-        Array.from(preview.querySelectorAll('img'), (image) => image.decode()),
-      );
-    } catch {
-      throw new Error('Could not load an image for the ad preview. Check the uploaded logo and creative, then try again.');
-    }
+    await Promise.all(
+      Array.from(preview.querySelectorAll('img'), async (image) => {
+        await decodeImage(image);
+        if (!image.naturalWidth || !image.naturalHeight) {
+          throw new Error('The image has no drawable pixels.');
+        }
+        if (!image.src.startsWith('blob:')) return;
+
+        const canvas = document.createElement('canvas');
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('Could not prepare an image for export.');
+        try {
+          context.drawImage(image, 0, 0);
+          image.src = canvas.toDataURL('image/png');
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'SecurityError') {
+            throw new Error('Could not read the image for export. Re-upload it as a PNG or JPEG.');
+          }
+          throw new Error('Could not rasterize the image for export. Try a smaller PNG or JPEG.');
+        }
+        await decodeImage(image);
+      }),
+    );
   };
 
 
@@ -655,6 +766,7 @@ export default function FacebookAdPreviewBuilder() {
     accept=".jpg,.png"
     onChange={(e) => uploadMedia(e, setLogoUrl)}
     className="hidden"
+    disabled={isExporting}
   />
 </label>
 
@@ -663,6 +775,7 @@ export default function FacebookAdPreviewBuilder() {
             value={pageName}
             onChange={(e) => setPageName(e.target.value)}
             placeholder='Page Name'
+            disabled={isExporting}
           />
 
 
@@ -675,6 +788,7 @@ export default function FacebookAdPreviewBuilder() {
   value={primaryText}
   onChange={(e) => setPrimaryText(e.target.value)}
   placeholder="Primary Text"
+  disabled={isExporting}
 />
 
 <div className="flex items-center justify-between">
@@ -686,6 +800,7 @@ export default function FacebookAdPreviewBuilder() {
   value={headline}
   onChange={(e) => setHeadline(e.target.value)}
   placeholder="Headline"
+  disabled={isExporting}
 />
 
 <div className="flex items-center justify-between">
@@ -697,6 +812,7 @@ export default function FacebookAdPreviewBuilder() {
   value={description}
   onChange={(e) => setDescription(e.target.value)}
   placeholder="Description"
+  disabled={isExporting}
 />
 
 <label className="text-sm font-bold text-left block">Website URL</label>
@@ -705,6 +821,7 @@ export default function FacebookAdPreviewBuilder() {
   value={websiteUrl}
   onChange={(e) => setWebsiteUrl(e.target.value)}
   placeholder="Website URL"
+  disabled={isExporting}
 />
 
 <label className="text-sm font-bold text-left block">CTA Button Label</label>
@@ -712,6 +829,7 @@ export default function FacebookAdPreviewBuilder() {
   className="w-full border p-2 rounded"
   value={cta}
   onChange={(e) => setCta(e.target.value)}
+  disabled={isExporting}
 >
   {ctaOptions.map((option) => (
     <option key={option} value={option}>{option}</option>
@@ -727,6 +845,7 @@ export default function FacebookAdPreviewBuilder() {
   <button
     type="button"
     onClick={chooseCreative}
+    disabled={isExporting}
     className="w-full border-2 border-dashed border-slate-300 rounded-xl p-6 text-center hover:border-blue-500 hover:bg-blue-50 cursor-pointer transition-all"
   >
     <div className="text-3xl mb-2">📷</div>
@@ -755,6 +874,7 @@ export default function FacebookAdPreviewBuilder() {
     multiple
     onChange={uploadCreative}
     className="hidden"
+    disabled={isExporting}
   />
 </div>
 
@@ -803,7 +923,7 @@ export default function FacebookAdPreviewBuilder() {
           <button onClick={saveProject} className='w-full bg-slate-700 text-white p-2 rounded'>Save Project</button>
 
 
-          <button onClick={() => fileInputRef.current?.click()} className='w-full bg-slate-200 p-2 rounded'>Load Project</button>
+          <button onClick={() => fileInputRef.current?.click()} disabled={isExporting} className='w-full bg-slate-200 p-2 rounded disabled:opacity-60'>Load Project</button>
 
 
           <input
@@ -812,6 +932,7 @@ export default function FacebookAdPreviewBuilder() {
             accept='.json'
             onChange={loadProject}
             className='hidden'
+            disabled={isExporting}
           />
 
 
@@ -822,14 +943,14 @@ export default function FacebookAdPreviewBuilder() {
           <div ref={previewRef} className='w-[680px] bg-white border rounded-lg overflow-hidden shadow-sm text-left'>
             <div className='p-4 flex gap-3'>
               {logoUrl ? (
-                <img src={logoUrl} alt='' className='w-10 h-10 rounded-full object-cover' />
+                <img data-preview-logo src={logoUrl} alt='' className='w-10 h-10 rounded-full object-cover' />
               ) : (
                 <div className='w-10 h-10 rounded-full bg-blue-600' />
               )}
 
 
               <div className='flex-1'>
-                <div contentEditable suppressContentEditableWarning onBlur={(e) => setPageName(e.currentTarget.textContent)} className='font-semibold text-[14px]'>
+                <div contentEditable={!isExporting} suppressContentEditableWarning onBlur={(e) => setPageName(e.currentTarget.textContent)} className='font-semibold text-[14px]'>
                   {pageName}
                 </div>
                 <div className='text-xs text-slate-500'>Sponsored · 🌐</div>
@@ -838,7 +959,7 @@ export default function FacebookAdPreviewBuilder() {
 
 
             <div className='px-4 pb-3'>
-              <div contentEditable suppressContentEditableWarning onBlur={(e) => setPrimaryText(e.currentTarget.textContent)} className='text-[15px] leading-5'>
+              <div contentEditable={!isExporting} suppressContentEditableWarning onBlur={(e) => setPrimaryText(e.currentTarget.textContent)} className='text-[15px] leading-5'>
                 {primaryText}
               </div>
             </div>
