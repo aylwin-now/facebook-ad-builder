@@ -1,5 +1,5 @@
 
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import html2canvas from 'html2canvas-pro';
 import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
@@ -14,6 +14,9 @@ const mediaTypeFromName = (name) => {
 
 const ctaOptions = ['Sign up', 'Contact us', 'Get updates', 'Subscribe', 'Watch more', 'Learn more'];
 const carouselVideoFrameCount = 90;
+const maxNativePngDataUrlLength = Math.ceil((32 * 1024 * 1024) / 3) * 4 + 'data:image/png;base64,'.length;
+const maxCarouselFrameDataUrlLength = Math.ceil((4 * 1024 * 1024) / 3) * 4 + 'data:image/jpeg;base64,'.length;
+const maxCarouselFramePayloadLength = 64 * 1024 * 1024;
 const imageDecodeTimeoutMs = 15000;
 const pngRenderTimeoutMs = 60000;
 
@@ -153,6 +156,7 @@ export default function FacebookAdPreviewBuilder() {
   const previewRef = useRef(null);
   const fileInputRef = useRef(null);
   const creativeInputRef = useRef(null);
+  const objectUrlsRef = useRef(new Set());
   const nativeApp = isTauri();
   const [pageName, setPageName] = useState('Elementary Educators');
   const [primaryText, setPrimaryText] = useState('Help students thrive with evidence-based classroom resources and professional learning opportunities.');
@@ -171,6 +175,32 @@ export default function FacebookAdPreviewBuilder() {
   const [exportStatus, setExportStatus] = useState('');
   const [exportError, setExportError] = useState('');
 
+  const createObjectUrl = (blob) => {
+    const url = URL.createObjectURL(blob);
+    objectUrlsRef.current.add(url);
+    return url;
+  };
+
+  useEffect(() => {
+    const activeUrls = new Set(
+      [mediaUrl, logoUrl, ...imageItems.map(({ url }) => url)]
+        .filter((url) => typeof url === 'string' && url.startsWith('blob:')),
+    );
+    for (const url of objectUrlsRef.current) {
+      if (!activeUrls.has(url)) {
+        URL.revokeObjectURL(url);
+        objectUrlsRef.current.delete(url);
+      }
+    }
+  }, [mediaUrl, logoUrl, imageItems]);
+
+  useEffect(() => () => {
+    for (const url of objectUrlsRef.current) {
+      URL.revokeObjectURL(url);
+    }
+    objectUrlsRef.current.clear();
+  }, []);
+
   const saveProject = () => {
     const project = {
       pageName,
@@ -186,24 +216,46 @@ export default function FacebookAdPreviewBuilder() {
     a.href = url;
     a.download = 'facebook-ad-project.json';
     a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
 
   const loadProject = (e) => {
-    const file = e.target.files?.[0];
+    const input = e.currentTarget;
+    const file = input.files?.[0];
+    input.value = '';
     if (!file) return;
 
-
+    setExportError('');
+    setExportStatus('');
     const reader = new FileReader();
-    reader.onload = (event) => {
-      const data = JSON.parse(event.target.result);
-      setPageName(data.pageName || '');
-      setPrimaryText(data.primaryText || '');
-      setHeadline(data.headline || '');
-      setDescription(data.description || '');
-      setWebsiteUrl(data.websiteUrl || '');
-      setCta(ctaOptions.includes(data.cta) ? data.cta : 'Learn more');
+    reader.onload = () => {
+      try {
+        if (typeof reader.result !== 'string') {
+          throw new Error('The selected file did not contain text.');
+        }
+        const data = JSON.parse(reader.result);
+        if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+          throw new Error('The project must be a JSON object.');
+        }
+        for (const field of ['pageName', 'primaryText', 'headline', 'description', 'websiteUrl', 'cta']) {
+          if (data[field] != null && typeof data[field] !== 'string') {
+            throw new Error(`The project field "${field}" must be text.`);
+          }
+        }
+
+        setPageName(data.pageName || '');
+        setPrimaryText(data.primaryText || '');
+        setHeadline(data.headline || '');
+        setDescription(data.description || '');
+        setWebsiteUrl(data.websiteUrl || '');
+        setCta(ctaOptions.includes(data.cta) ? data.cta : 'Learn more');
+      } catch (error) {
+        setExportError(error instanceof Error ? `Could not load project: ${error.message}` : 'Could not load project.');
+      }
     };
+    reader.onerror = () => setExportError('Could not read the selected project file.');
+    reader.onabort = () => setExportError('Reading the selected project file was cancelled.');
     reader.readAsText(file);
   };
 
@@ -211,7 +263,7 @@ export default function FacebookAdPreviewBuilder() {
   const uploadMedia = (e, setFn) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const url = URL.createObjectURL(file);
+    const url = createObjectUrl(file);
     setFn(url);
   };
 
@@ -306,9 +358,9 @@ export default function FacebookAdPreviewBuilder() {
 
     const [selectedFile] = selectedFiles;
     const urls = selectedFile.type === 'image'
-      ? selectedFiles.map(({ file }) => ({ url: URL.createObjectURL(file), name: file.name }))
+      ? selectedFiles.map(({ file }) => ({ url: createObjectUrl(file), name: file.name }))
       : [];
-    setMediaUrl(urls[0]?.url || URL.createObjectURL(selectedFile.file));
+    setMediaUrl(urls[0]?.url || createObjectUrl(selectedFile.file));
     setMediaType(selectedFile.type);
     setMediaName(selectedFiles.length > 1 ? `${selectedFiles.length} images selected` : selectedFile.file.name);
     setImageItems(urls);
@@ -399,6 +451,9 @@ export default function FacebookAdPreviewBuilder() {
       }
       context.clearRect(creativeRect.x, creativeRect.y, creativeRect.width, creativeRect.height);
       const overlayDataUrl = canvas.toDataURL('image/png');
+      if (overlayDataUrl.length > maxNativePngDataUrlLength) {
+        throw new Error('The video overlay exceeds the export size limit. Try a smaller preview.');
+      }
 
       await invoke('export_video', {
         inputPath: nativeVideoPath,
@@ -605,6 +660,7 @@ export default function FacebookAdPreviewBuilder() {
         const trackY = trackBounds.top - viewportBounds.top;
 
         const frameDataUrls = [];
+        let framePayloadLength = 0;
         for (let frame = 0; frame < carouselVideoFrameCount; frame += 1) {
           const progress = frame / (carouselVideoFrameCount - 1);
           const offset = maxOffset * progress;
@@ -647,7 +703,15 @@ export default function FacebookAdPreviewBuilder() {
             context.restore();
           });
           context.restore();
-          frameDataUrls.push(frameCanvas.toDataURL('image/jpeg', 0.9));
+          const frameDataUrl = frameCanvas.toDataURL('image/jpeg', 0.9);
+          if (frameDataUrl.length > maxCarouselFrameDataUrlLength) {
+            throw new Error('A carousel frame exceeds the export size limit. Try a smaller preview.');
+          }
+          framePayloadLength += frameDataUrl.length;
+          if (framePayloadLength > maxCarouselFramePayloadLength) {
+            throw new Error('The carousel video exceeds the export size limit. Try a smaller preview.');
+          }
+          frameDataUrls.push(frameDataUrl);
           if ((frame + 1) % 10 === 0) {
             setExportStatus(`Rendering carousel video… ${frame + 1}/${carouselVideoFrameCount}`);
           }
@@ -693,6 +757,9 @@ export default function FacebookAdPreviewBuilder() {
       const pngDataUrl = await overlayPreviewLogo(await renderStaticPng(preview), preview);
 
       if (nativeApp) {
+        if (pngDataUrl.length > maxNativePngDataUrlLength) {
+          throw new Error('The PNG export exceeds the size limit. Try a smaller preview.');
+        }
         await invoke('save_png', { outputPath, pngDataUrl });
       } else {
         const pngBlob = await (await fetch(pngDataUrl)).blob();
